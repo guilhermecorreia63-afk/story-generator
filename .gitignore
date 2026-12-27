@@ -1,0 +1,24 @@
+# Ambientes virtuais
+.venv/
+venv/
+ENV/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Variáveis de ambiente
+.env
+
+# Stories gerados localmente
+stories/
+*.jpg
+*.jpeg
+
+# Sistema / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
