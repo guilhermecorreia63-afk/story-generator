@@ -1,9 +1,10 @@
 import io
 import logging
 import os
+import re
 import secrets
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Literal, Optional, Tuple
 
 import requests
 from dotenv import load_dotenv
@@ -29,9 +30,10 @@ class StoryReq(BaseModel):
     imagemUrl: str
     nome: str
     preco: str
-    cor: str = ""
-    tamanho: str = ""
-    sku: str = ""
+    cor: Optional[str] = ""
+    tamanho: Optional[str] = ""
+    sku: Optional[str] = ""
+    modo_enquadramento: Literal["original", "story_9_16"] = "original"
 
 
 def validar_api_key(x_api_key: Optional[str] = Header(default=None, alias="X-API-Key")) -> None:
@@ -240,48 +242,68 @@ def _desenhar_icone_link(tamanho: int) -> Image.Image:
     return grad.resize((tamanho, tamanho), Image.Resampling.LANCZOS)
 
 
+def _normalizar_preco(preco: str) -> str:
+    """Normaliza o preço para evitar duplicação de 'R$' (ex.: 'R$ R$ 79,99')."""
+    limpo = re.sub(r"^(?:r\$\s*)+", "", preco.strip(), flags=re.IGNORECASE).strip()
+    return f"R$ {limpo}" if limpo else ""
+
+
 def _renderizar_story_jpeg(img: Image.Image, req: StoryReq) -> bytes:
-    """Renderiza o story 1080x1920 (9:16) em JPEG com faixa e etiqueta no estilo sticker."""
-    w, h = 1080, 1920
+    """Renderiza a imagem em JPEG com sticker no modo 'original' ou 'story_9_16'."""
+    if req.modo_enquadramento == "story_9_16":
+        w, h = 1080, 1920
+        bg = img.resize((w, h), Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(28))
 
-    bg = img.resize((w, h), Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(28))
+        img_ratio = img.width / img.height
+        target_ratio = w / h
+        if img_ratio > target_ratio:
+            new_w = w
+            new_h = int(w / img_ratio)
+        else:
+            new_h = h
+            new_w = int(h * img_ratio)
 
-    img_ratio = img.width / img.height
-    target_ratio = w / h
-    if img_ratio > target_ratio:
-        new_w = w
-        new_h = int(w / img_ratio)
+        fg = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        canvas = bg.copy()
+        canvas.paste(fg, ((w - new_w) // 2, (h - new_h) // 2))
+        jpeg_quality = 90
     else:
-        new_h = h
-        new_w = int(h * img_ratio)
-
-    fg = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-    canvas = bg.copy()
-    canvas.paste(fg, ((w - new_w) // 2, (h - new_h) // 2))
+        max_w = 1080
+        if img.width > max_w:
+            new_w = max_w
+            new_h = max(1, round(img.height * (max_w / img.width)))
+            canvas = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        else:
+            canvas = img.copy()
+        w, h = canvas.size
+        jpeg_quality = 92
 
     draw = ImageDraw.Draw(canvas)
 
-    titulo = f"{req.nome.strip().upper()} R$ {req.preco.strip()}"
+    preco_fmt = _normalizar_preco(req.preco)
+    nome_fmt = req.nome.strip().upper()
+    titulo = f"{nome_fmt} {preco_fmt}".strip() if preco_fmt else nome_fmt
     variacao = " • ".join([x.strip() for x in [req.tamanho, req.cor] if x and x.strip()])
 
     pad_x, pad_y = 36, 22
     icon_size = 54
     icon_gap = 18
-    max_box_w = w - 100
-    max_texto_w = max_box_w - 2 * pad_x - icon_size - icon_gap
+    max_box_w = max(240, w - 100)
+    max_texto_w = max(120, max_box_w - 2 * pad_x - icon_size - icon_gap)
 
     fonte_t, linhas_t, texto_w_t, texto_h_t, alturas_t = _ajustar_bloco_texto(
         draw=draw,
         texto=titulo,
         max_largura=max_texto_w,
         tamanho_inicial=54,
-        tamanho_minimo=32,
+        tamanho_minimo=28,
         max_linhas=3,
         espacamento_linha=8,
         peso="medium",
     )
     conteudo_w = icon_size + icon_gap + texto_w_t
-    box_w = max(420, min(max_box_w, conteudo_w + 2 * pad_x))
+    min_box_w = min(420, max_box_w)
+    box_w = max(min_box_w, min(max_box_w, conteudo_w + 2 * pad_x))
     box_h = max(icon_size, texto_h_t) + 2 * pad_y
 
     var_w = 0
@@ -289,22 +311,27 @@ def _renderizar_story_jpeg(img: Image.Image, req: StoryReq) -> bytes:
     gap = 0
     v_pad_x, v_pad_y = 26, 12
     if variacao:
-        max_var_w = w - 160
+        max_var_w = max(200, w - 160)
         fonte_v, linhas_v, texto_w_v, texto_h_v, alturas_v = _ajustar_bloco_texto(
             draw=draw,
             texto=variacao,
             max_largura=max_var_w - 2 * v_pad_x,
             tamanho_inicial=34,
-            tamanho_minimo=22,
+            tamanho_minimo=20,
             max_linhas=2,
             espacamento_linha=6,
             peso="regular",
         )
-        var_w = max(240, min(max_var_w, texto_w_v + 2 * v_pad_x))
+        min_var_w = min(240, max_var_w)
+        var_w = max(min_var_w, min(max_var_w, texto_w_v + 2 * v_pad_x))
         var_h = texto_h_v + 2 * v_pad_y
 
     altura_total = box_h + (gap + var_h if variacao else 0)
-    y0 = min(1360, h - 80 - altura_total)
+    if req.modo_enquadramento == "story_9_16":
+        y0 = min(1360, h - 80 - altura_total)
+    else:
+        margem_inferior = max(32, min(80, int(h * 0.055)))
+        y0 = max(20, h - margem_inferior - altura_total)
     x0 = (w - box_w) // 2
 
     draw.rounded_rectangle(
@@ -350,7 +377,7 @@ def _renderizar_story_jpeg(img: Image.Image, req: StoryReq) -> bytes:
         )
 
     buffer = io.BytesIO()
-    canvas.save(buffer, format="JPEG", quality=90, optimize=True)
+    canvas.save(buffer, format="JPEG", quality=jpeg_quality, optimize=True)
     return buffer.getvalue()
 
 
@@ -362,8 +389,15 @@ def health() -> dict:
 
 @app.post("/gerar-story", dependencies=[Depends(validar_api_key)])
 def gerar_story(req: StoryReq) -> dict:
-    """Gera (ou retorna do cache) um story JPEG 1080x1920 a partir da imagem do produto."""
-    chave = gerar_hash_story(req.imagemUrl, req.nome, req.preco, req.cor, req.tamanho)
+    """Gera (ou retorna do cache) um story JPEG no modo 'original' ou 'story_9_16'."""
+    chave = gerar_hash_story(
+        req.imagemUrl,
+        req.nome,
+        req.preco,
+        req.cor or "",
+        req.tamanho or "",
+        req.modo_enquadramento,
+    )
     nome_arq = f"story_{chave}.jpg"
 
     if storage.existe(nome_arq):

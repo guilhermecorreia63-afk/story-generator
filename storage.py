@@ -13,14 +13,16 @@ def gerar_hash_story(
     preco: str,
     cor: str = "",
     tamanho: str = "",
+    modo_enquadramento: str = "original",
 ) -> str:
     """Gera um hash determinístico a partir dos dados que definem a imagem do story."""
     partes = [
         imagem_url.strip(),
         nome.strip(),
         preco.strip(),
-        cor.strip(),
-        tamanho.strip(),
+        (cor or "").strip(),
+        (tamanho or "").strip(),
+        modo_enquadramento.strip(),
     ]
     assinatura = "|".join(partes)
     return hashlib.sha256(assinatura.encode("utf-8")).hexdigest()[:32]
